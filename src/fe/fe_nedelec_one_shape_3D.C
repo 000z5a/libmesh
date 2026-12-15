@@ -505,9 +505,9 @@ RealGradient FE<3,NEDELEC_ONE>::shape_second_deriv(const Elem * elem,
                       case 10:
                         return RealGradient();
                       case 1:
-                      case 3:
                       case 11:
                         return sign * RealGradient( 0.0, 0.125 );
+                      case 3:
                       case 9:
                         return sign * RealGradient( 0.0, -0.125, 0.0 );
 
@@ -523,6 +523,7 @@ RealGradient FE<3,NEDELEC_ONE>::shape_second_deriv(const Elem * elem,
                     switch(i)
                       {
                       case 0:
+                      case 2:
                         return sign * RealGradient( -0.125, 0.0, 0.0 );
                       case 1:
                       case 3:
@@ -533,7 +534,6 @@ RealGradient FE<3,NEDELEC_ONE>::shape_second_deriv(const Elem * elem,
                       case 9:
                       case 11:
                         return RealGradient();
-                      case 2:
                       case 8:
                       case 10:
                         return sign * RealGradient( 0.125, 0.0, 0.0 );

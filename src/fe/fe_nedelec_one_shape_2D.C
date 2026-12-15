@@ -2120,9 +2120,9 @@ RealGradient FE<2,NEDELEC_ONE>::shape_second_deriv(const Elem * elem,
                       case 8:
                         return RealGradient( 0.0,  0.75*(6.0*x-3.0) );
                       case 9:
-                        return RealGradient( 0.75*(-6.0*y), 0.0 );
+                        return RealGradient( 0.75*(-6.0*y+3.0), 0.0 );
                       case 10:
-                        return RealGradient( 0.75*(6.0*y), 0.0 );
+                        return RealGradient( 0.75*(6.0*y-3.0), 0.0 );
                       case 11:
                         return RealGradient( 0.0, 0.75*(-6.0*x+3.0) );
 

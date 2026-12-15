@@ -1,6 +1,7 @@
 // libmesh includes
 #include "libmesh/elem.h"
 #include "libmesh/fe.h"
+#include "libmesh/fe_interface.h"
 #include "libmesh/fe_map.h"
 #include "libmesh/mesh.h"
 #include "libmesh/mesh_generation.h"
@@ -178,3 +179,78 @@ private:
 };
 
 CPPUNIT_TEST_SUITE_REGISTRATION(HDivGradTest);
+
+
+/**
+ * Checks the reference element second derivatives of NEDELEC_ONE, which
+ * RAVIART_THOMAS also uses in 2D, against central differences of the
+ * first derivatives.
+ */
+class VectorSecondDerivTest : public CppUnit::TestCase
+{
+public:
+  LIBMESH_CPPUNIT_TEST_SUITE(VectorSecondDerivTest);
+
+#ifdef LIBMESH_ENABLE_SECOND_DERIVATIVES
+#if LIBMESH_DIM > 1
+  CPPUNIT_TEST(testNedelecQuad9Second);
+#endif
+#if LIBMESH_DIM > 2
+  CPPUNIT_TEST(testNedelecHex27First);
+#endif
+#endif
+
+  CPPUNIT_TEST_SUITE_END();
+
+#ifdef LIBMESH_ENABLE_SECOND_DERIVATIVES
+public:
+  // Generic interior points, so that no term vanishes by symmetry
+  void testNedelecQuad9Second() { testReference<2>(QUAD9, SECOND, Point(0.3, -0.45)); }
+  void testNedelecHex27First() { testReference<3>(HEX27, FIRST, Point(0.3, -0.45, 0.6)); }
+
+private:
+  template <unsigned int Dim>
+  void testReference(const ElemType elem_type, const Order order, const Point & p)
+  {
+    LOG_UNIT_TEST;
+
+    auto elem = Elem::build(elem_type);
+    std::vector<std::unique_ptr<Node>> nodes;
+    for (const auto n : make_range(elem->n_nodes()))
+      {
+        nodes.push_back(Node::build(elem->master_point(n), n));
+        elem->set_node(n, nodes.back().get());
+      }
+
+    const unsigned int n_dofs =
+      FEInterface::n_shape_functions(FEType(order, NEDELEC_ONE), elem.get());
+    // The first derivatives are at most quadratic in each reference
+    // coordinate, so central differences are exact and a large step
+    // limits roundoff
+    const Real h = 0.1;
+
+    // Components of each second derivative: xx, xy, yy, xz, yz, zz
+    const unsigned int first[] = {0,0,1,0,1,2}, second[] = {0,1,1,2,2,2};
+
+    for (const auto i : make_range(n_dofs))
+      for (const auto k : make_range(Dim == 2 ? 3 : 6))
+        {
+          Point pp = p, pm = p;
+          pp(second[k]) += h;
+          pm(second[k]) -= h;
+
+          const RealGradient difference =
+            (FE<Dim,NEDELEC_ONE>::shape_deriv(elem.get(), order, i, first[k], pp, false) -
+             FE<Dim,NEDELEC_ONE>::shape_deriv(elem.get(), order, i, first[k], pm, false)) / (2*h);
+
+          const RealGradient derivative =
+            FE<Dim,NEDELEC_ONE>::shape_second_deriv(elem.get(), order, i, k, p, false);
+
+          for (const auto d : make_range(LIBMESH_DIM))
+            LIBMESH_ASSERT_FP_EQUAL(difference(d), derivative(d), TOLERANCE);
+        }
+  }
+#endif
+};
+
+CPPUNIT_TEST_SUITE_REGISTRATION(VectorSecondDerivTest);
