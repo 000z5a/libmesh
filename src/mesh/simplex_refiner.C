@@ -259,7 +259,7 @@ std::size_t SimplexRefiner::refine_via_edges(Elem & elem,
         // to be done manually.
         subelem[i]->add_extra_integers(nei);
         for (unsigned int ei=0; ei != nei; ++ei)
-          subelem[ei]->set_extra_integer(ei, elem.get_extra_integer(ei));
+          subelem[i]->set_extra_integer(ei, elem.get_extra_integer(ei));
 
         subelem[i]->inherit_data_from(elem);
       }

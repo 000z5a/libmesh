@@ -1109,7 +1109,7 @@ void MeshTools::Modification::all_tri (MeshBase & mesh)
             // to be done manually.
             subelem[i]->add_extra_integers(nei);
             for (unsigned int ei=0; ei != nei; ++ei)
-              subelem[ei]->set_extra_integer(ei, elem->get_extra_integer(ei));
+              subelem[i]->set_extra_integer(ei, elem->get_extra_integer(ei));
 
 
             // Copy any mapping data.
