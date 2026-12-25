@@ -754,6 +754,11 @@ public:
   // Vector of element block identification numbers
   std::vector<int> block_ids;
 
+  // Subdomain ids of the elements in each block we have written.  These
+  // only differ from block_ids where a subdomain with several element
+  // types was split into several blocks.
+  std::map<int, subdomain_id_type> block_id_to_subdomain_id;
+
   // Vector of edge block identification numbers
   std::vector<int> edge_block_ids;
 

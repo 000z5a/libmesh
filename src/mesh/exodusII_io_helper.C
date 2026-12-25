@@ -3067,6 +3067,9 @@ void ExodusII_IO_Helper::write_elements(const MeshBase & mesh, bool use_disconti
   num_elem_blk = cast_int<int>(subdomain_map.size());
   block_ids.resize(num_elem_blk);
 
+  // Forget any blocks from a previously written file
+  block_id_to_subdomain_id.clear();
+
   std::vector<int> elem_blk_id;
   std::vector<int> num_elem_this_blk_vec;
   std::vector<int> num_nodes_per_elem_vec;
@@ -3122,6 +3125,7 @@ void ExodusII_IO_Helper::write_elements(const MeshBase & mesh, bool use_disconti
           const subdomain_id_type elem_subdomain_id =
             mesh.elem_ref(element_id_vec[0]).subdomain_id();
           const bool is_synthesized_block = (subdomain_id != elem_subdomain_id);
+          block_id_to_subdomain_id[subdomain_id] = elem_subdomain_id;
 
           std::string block_name = mesh.subdomain_name(elem_subdomain_id);
 
@@ -4079,6 +4083,13 @@ void ExodusII_IO_Helper::initialize_element_variables(std::vector<std::string> n
           std::size_t truth_tab_index = block_index*num_elem_vars + var_num;
           truth_tab[truth_tab_index] = 1;
         }
+
+      // A subdomain with several element types has more blocks than the
+      // one which kept its id, and the variable is active on all of them.
+      for (auto block_index : index_range(block_ids))
+        if (const auto it = block_id_to_subdomain_id.find(block_ids[block_index]);
+            it != block_id_to_subdomain_id.end() && current_set.count(it->second))
+          truth_tab[block_index*num_elem_vars + var_num] = 1;
     }
 
   ex_err = exII::ex_put_truth_table
@@ -5136,12 +5147,15 @@ void ExodusII_IO_Helper::write_element_values
   ex_err = exII::ex_get_variable_param(ex_id, exII::EX_ELEM_BLOCK, &num_elem_vars);
   EX_CHECK_ERR(ex_err, "Error reading number of elemental variables.");
 
-  // We will eventually loop over the element blocks (subdomains) and
-  // write the data one block at a time. Build a data structure that
-  // maps each subdomain to a list of element ids it contains.
-  std::map<subdomain_id_type, std::vector<unsigned int>> subdomain_map;
-  for (const auto & elem : mesh.active_element_ptr_range())
-    subdomain_map[elem->subdomain_id()].push_back(elem->id());
+  // We will eventually loop over the element blocks and write the data
+  // one block at a time. Build the same map from block ids to element
+  // ids that write_elements() used, where a subdomain with several
+  // element types has several blocks.
+  subdomain_id_type subdomain_id_end = 0;
+  const auto block_map = build_subdomain_map(mesh,
+                                             /*add_sides=*/false,
+                                             /*reduce=*/false,
+                                             subdomain_id_end);
 
   // Use mesh.n_elem() to access into the values vector rather than
   // the number of elements the Exodus writer thinks the mesh has,
@@ -5159,25 +5173,23 @@ void ExodusII_IO_Helper::write_element_values
   // before moving onto the next block.
   for (unsigned int var_id=0; var_id<static_cast<unsigned>(num_elem_vars); ++var_id)
     {
-      // The size of the subdomain map is the number of blocks.
-      auto it = subdomain_map.begin();
-
       // Reference to the set of active subdomains for the current variable.
       const auto & active_subdomains
         = vars_active_subdomains[var_id];
 
-      for (unsigned int j=0; it!=subdomain_map.end(); ++it, ++j)
+      for (const auto & [block_id, elem_nums] : block_map)
         {
+          const subdomain_id_type sbd_id =
+            mesh.elem_ref(elem_nums[0]).subdomain_id();
+
           // Skip any variable/subdomain pairs that are inactive.
           // Note that if active_subdomains is empty, it is interpreted
           // as being active on *all* subdomains.
-          if (!(active_subdomains.empty() || active_subdomains.count(it->first)))
+          if (!(active_subdomains.empty() || active_subdomains.count(sbd_id)))
             continue;
 
-          // Get reference to list of elem ids which are in the
-          // current subdomain and count, allocate storage to hold
-          // data that will be written to file.
-          const auto & elem_nums = it->second;
+          // Count the elem ids which are in the current block, and
+          // allocate storage to hold data that will be written to file.
           const unsigned int num_elems_this_block =
             cast_int<unsigned int>(elem_nums.size());
           std::vector<Real> data(num_elems_this_block);
@@ -5193,7 +5205,7 @@ void ExodusII_IO_Helper::write_element_values
              timestep,
              exII::EX_ELEM_BLOCK,
              var_id+1,
-             this->get_block_id(j),
+             block_id,
              num_elems_this_block,
              MappedOutputVector(data, _single_precision).data());
 
@@ -5221,14 +5233,15 @@ void ExodusII_IO_Helper::write_element_values_element_major
   ex_err = exII::ex_get_variable_param(ex_id, exII::EX_ELEM_BLOCK, &num_elem_vars);
   EX_CHECK_ERR(ex_err, "Error reading number of elemental variables.");
 
-  // We will eventually loop over the element blocks (subdomains) and
-  // write the data one block (subdomain) at a time. Build a data
-  // structure that keeps track of how many elements are in each
-  // subdomain. This will allow us to reserve space in the data vector
-  // we are going to write.
-  std::map<subdomain_id_type, unsigned int> subdomain_to_n_elem;
-  for (const auto & elem : mesh.active_element_ptr_range())
-    subdomain_to_n_elem[elem->subdomain_id()] += 1;
+  // We will eventually loop over the element blocks and write the data
+  // one block at a time. Build the same map from block ids to element
+  // ids that write_elements() used, where a subdomain with several
+  // element types has several blocks.
+  subdomain_id_type subdomain_id_end = 0;
+  const auto block_map = build_subdomain_map(mesh,
+                                             /*add_sides=*/false,
+                                             /*reduce=*/false,
+                                             subdomain_id_end);
 
   // Sanity check: we must have an entry in vars_active_subdomains for
   // each variable that we are potentially writing out.
@@ -5236,21 +5249,19 @@ void ExodusII_IO_Helper::write_element_values_element_major
     (vars_active_subdomains.size(),
      static_cast<unsigned>(num_elem_vars));
 
-  // The size of the subdomain map is the number of blocks.
-  auto subdomain_to_n_elem_iter = subdomain_to_n_elem.begin();
-
   // Store range of active Elem pointers. We are going to loop over
-  // the elements n_vars * n_subdomains times, so let's make sure
+  // the elements n_vars * n_blocks times, so let's make sure
   // the predicated iterators aren't slowing us down too much.
   ConstElemRange elem_range
     (mesh.active_elements_begin(),
      mesh.active_elements_end());
 
-  for (unsigned int sbd_idx=0;
-       subdomain_to_n_elem_iter != subdomain_to_n_elem.end();
-       ++subdomain_to_n_elem_iter, ++sbd_idx)
+  for (const auto & [block_id, elem_nums] : block_map)
     for (unsigned int var_id=0; var_id<static_cast<unsigned>(num_elem_vars); ++var_id)
       {
+        // All the elements in a block share a subdomain and a type.
+        const Elem & block_elem = mesh.elem_ref(elem_nums[0]);
+
         // Reference to the set of active subdomains for the current variable.
         const auto & active_subdomains
           = vars_active_subdomains[var_id];
@@ -5260,12 +5271,12 @@ void ExodusII_IO_Helper::write_element_values_element_major
         // _any_ subdomains, not that it is active on _all_ subdomains. This
         // is just due to the way that we build the vars_active_subdomains
         // container.
-        if (!active_subdomains.count(subdomain_to_n_elem_iter->first))
+        if (!active_subdomains.count(block_elem.subdomain_id()))
           continue;
 
         // Vector to hold values that will be written to Exodus file.
         std::vector<Real> data;
-        data.reserve(subdomain_to_n_elem_iter->second);
+        data.reserve(elem_nums.size());
 
         unsigned int values_offset = 0;
         for (auto & elem : elem_range)
@@ -5290,8 +5301,9 @@ void ExodusII_IO_Helper::write_element_values_element_major
             const auto & var_names_this_sbd
               = subdomain_to_var_names_iter->second;
 
-            // Only extract values if Elem is in the current subdomain.
-            if (sbd_id == subdomain_to_n_elem_iter->first)
+            // Only extract values if Elem is in the current block.
+            if (sbd_id == block_elem.subdomain_id() &&
+                elem->type() == block_elem.type())
               {
                 // Location of current var_id in the list of all variables on this
                 // subdomain. FIXME: linear search but it's over a typically relatively
@@ -5330,7 +5342,7 @@ void ExodusII_IO_Helper::write_element_values_element_major
                timestep,
                exII::EX_ELEM_BLOCK,
                var_id+1,
-               this->get_block_id(sbd_idx),
+               block_id,
                data.size(),
                MappedOutputVector(data, _single_precision).data());
 
