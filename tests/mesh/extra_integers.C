@@ -2,7 +2,9 @@
 #include <libmesh/mesh.h>
 #include <libmesh/elem.h>
 #include <libmesh/mesh_generation.h>
+#include <libmesh/mesh_modification.h>
 #include <libmesh/mesh_refinement.h>
+#include <libmesh/simplex_refiner.h>
 
 #include <libmesh/exodusII_io.h>
 
@@ -11,6 +13,7 @@
 
 #include <array>
 #include <cstddef> // std::ptrdiff_t
+#include <string>
 
 using namespace libMesh;
 
@@ -26,6 +29,10 @@ public:
 
   CPPUNIT_TEST( testExtraIntegersEdge2 );
   CPPUNIT_TEST( testExtraIntegersTri6 );
+
+  CPPUNIT_TEST( testExtraIntegersAllTriQuad4 );
+  CPPUNIT_TEST( testExtraIntegersAllTriHex8 );
+  CPPUNIT_TEST( testExtraIntegersSimplexRefiner );
 
 #ifdef LIBMESH_HAVE_EXODUS_API
   CPPUNIT_TEST( testExtraIntegersExodusReading );
@@ -194,6 +201,55 @@ protected:
 #endif
   }
 
+  // Three integers per element, which differ between elements to the
+  // left and right of x=0.5
+  static dof_id_type split_value(const Elem & elem, unsigned int i)
+  { return 10*i + (elem.vertex_average()(0) > 0.5); }
+
+
+  // Build a mesh with an element boundary at x=0.5, so that all the
+  // pieces of a split element stay on the same side as the original
+  void build_split_mesh(Mesh & mesh, ElemType elem_type)
+  {
+    for (unsigned int i=0; i != 3; ++i)
+      mesh.add_elem_integer("i" + std::to_string(i));
+
+    // One layer of height 1 in 3D, or none in 2D
+    const unsigned int nz = Elem::type_to_dim_map[elem_type] > 2;
+    MeshTools::Generation::build_cube (mesh, 2, 1, nz,
+                                       0., 1., 0., 1., 0., nz,
+                                       elem_type);
+
+    for (auto & elem : mesh.element_ptr_range())
+      for (unsigned int i=0; i != 3; ++i)
+        elem->set_extra_integer(i, split_value(*elem, i));
+  }
+
+
+  void test_split_integers(const Mesh & mesh)
+  {
+    for (const auto & elem : mesh.element_ptr_range())
+      {
+        CPPUNIT_ASSERT_EQUAL(3u, elem->n_extra_integers());
+        for (unsigned int i=0; i != 3; ++i)
+          CPPUNIT_ASSERT_EQUAL(split_value(*elem, i), elem->get_extra_integer(i));
+      }
+  }
+
+
+  void all_tri_helper(ElemType elem_type)
+  {
+    Mesh mesh(*TestCommWorld);
+    build_split_mesh(mesh, elem_type);
+
+    const dof_id_type n_elem = mesh.n_elem();
+    MeshTools::Modification::all_tri(mesh);
+    CPPUNIT_ASSERT_GREATER(n_elem, mesh.n_elem());
+
+    test_split_integers(mesh);
+  }
+
+
   void checkpoint_helper(ElemType elem_type, unsigned int n_elem_per_side, bool binary)
   {
     Mesh mesh(*TestCommWorld);
@@ -301,6 +357,26 @@ public:
   void testExtraIntegersEdge2() { LOG_UNIT_TEST; test_helper(EDGE2, 5); }
 
   void testExtraIntegersTri6() { LOG_UNIT_TEST; test_helper(TRI6, 4); }
+
+  void testExtraIntegersAllTriQuad4() { LOG_UNIT_TEST; all_tri_helper(QUAD4); }
+
+  void testExtraIntegersAllTriHex8() { LOG_UNIT_TEST; all_tri_helper(HEX8); }
+
+  void testExtraIntegersSimplexRefiner()
+  {
+    LOG_UNIT_TEST;
+
+    Mesh mesh(*TestCommWorld);
+    build_split_mesh(mesh, TRI3);
+
+    const dof_id_type n_elem = mesh.n_elem();
+    SimplexRefiner refiner(mesh);
+    refiner.desired_volume() = 0.05;
+    refiner.refine_elements();
+    CPPUNIT_ASSERT_GREATER(n_elem, mesh.n_elem());
+
+    test_split_integers(mesh);
+  }
 
   void testExtraIntegersCheckpointEdge3() { LOG_UNIT_TEST; checkpoint_helper(EDGE3, 5, /*binary=*/false); }
 
