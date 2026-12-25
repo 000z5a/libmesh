@@ -618,6 +618,7 @@ CLEANFILES = cube_mesh.xda \
              mesh_with_soln.e \
              elemental_from_nodal.e \
              write_elemset_data.e \
+             write_mixed_type_element_data.e \
              write_sideset_data.e \
              write_nodeset_data.e \
              write_edgeset_data.e \

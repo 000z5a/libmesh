@@ -134,6 +134,8 @@ public:
 
   // Eventually this will support complex numbers.
   CPPUNIT_TEST( testExodusWriteElementDataFromDiscontinuousNodalData );
+  CPPUNIT_TEST( testExodusWriteMixedTypeElementData );
+  CPPUNIT_TEST( testExodusWriteMixedTypeDiscontinuousData );
 #endif // !LIBMESH_USE_COMPLEX_NUMBERS
 
   CPPUNIT_TEST( testExodusWriteAddedSidesEdgeC0 );
@@ -1218,6 +1220,162 @@ public:
   { LOG_UNIT_TEST; testCopyElementVectorImpl<DistributedMesh,Nemesis_IO>("dist_with_elem_vec.nem"); }
 #endif
 
+
+  // Subdomains with several element types are split into several blocks
+  void testExodusWriteMixedTypeElementData()
+  {
+    LOG_UNIT_TEST;
+
+    const std::string filename = "write_mixed_type_element_data.e";
+
+    {
+      Mesh mesh(*TestCommWorld, 2);
+
+      // Two rows of nodes, at x = 0 to 4
+      for (unsigned int i = 0; i != 5; ++i)
+        for (unsigned int j = 0; j != 2; ++j)
+          mesh.add_point(Point(i, j), 2*i+j);
+
+      auto add_elem = [&mesh](ElemType type,
+                              const std::vector<dof_id_type> & nodes,
+                              subdomain_id_type sbd_id) {
+        auto elem = Elem::build_with_id(type, mesh.n_elem());
+        for (auto n : index_range(nodes))
+          elem->set_node(n, mesh.node_ptr(nodes[n]));
+        elem->subdomain_id() = sbd_id;
+        mesh.add_elem(std::move(elem));
+      };
+
+      add_elem(QUAD4, {0,2,3,1}, 0);
+      add_elem(QUAD4, {2,4,5,3}, 0);
+      add_elem(TRI3, {4,6,7}, 0);
+      add_elem(TRI3, {4,7,5}, 0);
+      add_elem(QUAD4, {6,8,9,7}, 1);
+      mesh.prepare_for_use();
+
+      EquationSystems es(mesh);
+      System & sys = es.add_system<System> ("SimpleSystem");
+
+      const std::set<subdomain_id_type> mixed {0};
+      sys.add_variable("u", FEType(CONSTANT, MONOMIAL));
+      sys.add_variable("v", FEType(CONSTANT, MONOMIAL), &mixed);
+      es.init();
+      sys.project_solution(six_x_plus_sixty_y, nullptr, es.parameters);
+
+      ExodusII_IO exii(mesh);
+      exii.write_equation_systems(filename, es);
+      exii.write_element_data(es);
+    }
+
+    {
+      Mesh mesh(*TestCommWorld);
+
+      // copy_elemental_solution() needs the element ids from the file
+      mesh.allow_renumbering(false);
+
+      ExodusII_IO exii(mesh);
+      if (mesh.processor_id() == 0)
+        exii.read(filename);
+      MeshCommunication().broadcast(mesh);
+      mesh.prepare_for_use();
+
+      EquationSystems es(mesh);
+      System & sys = es.add_system<System> ("SimpleSystem");
+      sys.add_variable("testu", CONSTANT, MONOMIAL);
+      sys.add_variable("testv", CONSTANT, MONOMIAL);
+      es.init();
+      exii.copy_elemental_solution(sys, "testu", "u");
+      exii.copy_elemental_solution(sys, "testv", "v");
+
+      // Exodus only handles double precision
+      const Real exotol = std::max(TOLERANCE*TOLERANCE, Real(1e-12));
+
+      for (const Elem * elem : mesh.active_local_element_ptr_range())
+        {
+          const Point p = elem->vertex_average();
+          const Real exact = 6*p(0) + 60*p(1);
+
+          LIBMESH_ASSERT_NUMBERS_EQUAL
+            (exact,
+             sys.current_solution(elem->dof_number(sys.number(), 0, 0)),
+             exotol);
+
+          // Only the last quad, at x > 3, was outside the mixed subdomain
+          LIBMESH_ASSERT_NUMBERS_EQUAL
+            (p(0) > 3 ? 0 : exact,
+             sys.current_solution(elem->dof_number(sys.number(), 1, 0)),
+             exotol);
+        }
+    }
+  }
+
+  // As above, but with one elemental variable written per vertex, which
+  // needs all the types in a subdomain to have the same vertex count
+  void testExodusWriteMixedTypeDiscontinuousData()
+  {
+    LOG_UNIT_TEST;
+
+    const std::string filename = "write_mixed_type_element_data.e";
+
+    {
+      ReplicatedMesh mesh(*TestCommWorld);
+      MeshTools::Generation::build_square
+        (mesh, 4, 1, 0., 4., 0., 1., QUAD4);
+
+      // Subdomain 0 gets two QUAD4 and one QUAD9, subdomain 1 a QUAD4
+      mesh.elem_ref(1).subdomain_id() = 2;
+      mesh.elem_ref(3).subdomain_id() = 1;
+      mesh.prepare_for_use();
+      mesh.all_second_order_range(mesh.active_subdomain_elements_ptr_range(2));
+      mesh.elem_ref(1).subdomain_id() = 0;
+      mesh.prepare_for_use();
+
+      EquationSystems es(mesh);
+      System & sys = es.add_system<System> ("SimpleSystem");
+      sys.add_variable("u", FIRST, L2_LAGRANGE);
+      es.init();
+      sys.project_solution(six_x_plus_sixty_y, nullptr, es.parameters);
+
+      ExodusII_IO exii(mesh);
+      std::set<std::string> sys_list;
+      exii.write_equation_systems(filename, es, &sys_list);
+      sys_list = {"SimpleSystem"};
+      exii.write_element_data_from_discontinuous_nodal_data
+        (es, &sys_list, /*var_suffix=*/"_corner_");
+    }
+
+    {
+      ReplicatedMesh mesh(*TestCommWorld);
+
+      // copy_elemental_solution() needs the element ids from the file
+      mesh.allow_renumbering(false);
+
+      ExodusII_IO exii(mesh);
+      if (mesh.processor_id() == 0)
+        exii.read(filename);
+      MeshCommunication().broadcast(mesh);
+      mesh.prepare_for_use();
+
+      EquationSystems es(mesh);
+      System & sys = es.add_system<System> ("SimpleSystem");
+      for (unsigned int n = 0; n != 4; ++n)
+        sys.add_variable("corner" + std::to_string(n), CONSTANT, MONOMIAL);
+      es.init();
+      for (unsigned int n = 0; n != 4; ++n)
+        exii.copy_elemental_solution
+          (sys, sys.variable_name(n), "u_corner_" + std::to_string(n));
+
+      // Exodus only handles double precision
+      const Real exotol = std::max(TOLERANCE*TOLERANCE, Real(1e-12));
+
+      for (const Elem * elem : mesh.active_local_element_ptr_range())
+        for (unsigned int n = 0; n != 4; ++n)
+          LIBMESH_ASSERT_NUMBERS_EQUAL
+            (6*elem->point(n)(0) + 60*elem->point(n)(1),
+             sys.current_solution(elem->dof_number(sys.number(), n, 0)),
+             exotol);
+    }
+  }
 
   void testExodusWriteElementDataFromDiscontinuousNodalData()
   {
